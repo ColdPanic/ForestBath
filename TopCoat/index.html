@@ -1,0 +1,565 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Top Coat</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;600;800&display=swap" rel="stylesheet" />
+<style>
+  /* Neutral grey on purpose: it's what paint is judged against in a viewing booth. */
+  :root { --booth: #b9babb; --ink: #1d1e20; --soft: #46484b; --card: #fbfbfa; --track: #a3a5a7; --gap: 14px; color-scheme: light; }
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    height: 100dvh; overflow: hidden; padding: var(--gap);
+    display: grid; gap: 12px var(--gap); justify-content: center; align-content: center;
+    /* Tall screens: the square takes the full width, controls above and below. */
+    --side: min(100vw - 2 * var(--gap), 100dvh - 312px);
+    grid-template: "head" auto "art" var(--side) "play" auto / min(100vw - 2 * var(--gap), max(var(--side), 340px));
+    background: var(--booth); color: var(--ink);
+    font: 400 15px/1.35 'Schibsted Grotesk', system-ui, sans-serif;
+  }
+  header { grid-area: head; display: flex; justify-content: space-between; gap: 16px; }
+  h1, header b { font-size: 21px; font-weight: 800; letter-spacing: -0.02em; line-height: 1.15; }
+  header p { color: var(--soft); }
+  header div + div { text-align: right; }
+  #board { grid-area: art; justify-self: center; position: relative; width: var(--side); height: var(--side); }
+  #gl { position: absolute; inset: 5%; width: 90%; height: 90%; display: block; }
+  #frame { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #frame .new { transform-box: fill-box; transform-origin: center; animation: fit .7s cubic-bezier(.2,.9,.3,1) both; }
+  @keyframes fit { from { opacity: 0; transform: scale(1.9) rotate(-8deg); } 60% { opacity: 1; } to { transform: none; } }
+  #shards { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 1; }
+  #play { grid-area: play; min-width: 0; }
+  #msg { min-height: 68px; font-size: 18px; font-weight: 600; line-height: 1.25; text-wrap: balance; }
+
+  /* After a guess, all the paint in view is laid end to end here. */
+  #strip { display: flex; height: 12px; margin: 8px 0 12px; background: var(--track); border-radius: 3px; overflow: hidden; }
+  #strip i { width: 0; transition: width .5s cubic-bezier(.2,.8,.2,1); }
+
+  #chips { display: grid; grid-template-columns: repeat(var(--n), minmax(0, 1fr)); gap: 8px; }
+  .chip {
+    display: flex; flex-direction: column; border: 0; border-radius: 4px; overflow: hidden; text-align: left;
+    background: var(--card); color: var(--ink); box-shadow: 0 1px 3px rgba(0,0,0,.28);
+    font: inherit; cursor: pointer; transition: opacity .25s, transform .15s;
+  }
+  .chip i { width: 100%; height: 44px; }
+  .chip span { width: 100%; padding: 6px 8px 7px; font-weight: 600; }
+  .chip em { display: block; font-style: normal; font-weight: 400; color: #5b5d60; }
+  .chip:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+  #chips:not(.done) .chip:hover { transform: translateY(-2px); }
+  .done .chip { opacity: .5; cursor: default; }
+  .done .chip.win, .done .chip.picked { opacity: 1; }
+  .done .chip.win em { color: var(--ink); font-weight: 800; }
+  .done .chip.picked { outline: 3px solid var(--ink); outline-offset: 2px; }
+
+  /* Wide screens, including the portal lightbox: the square takes the full height. */
+  @media (min-aspect-ratio: 5/4) {
+    body {
+      --side: min(100dvh - 2 * var(--gap), 100vw - 3 * var(--gap) - 250px);
+      grid-template: "art head" auto "art play" 1fr / var(--side) minmax(250px, 320px);
+      column-gap: 24px;
+    }
+    #chips { grid-template-columns: 1fr; }
+    .chip { flex-direction: row; }
+    .chip i { width: 38%; height: 44px; }
+    .chip span { width: auto; flex: 1; display: flex; justify-content: space-between; align-items: center; padding: 0 12px; }
+    #play { margin-top: 12px; }
+  }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+</style>
+</head>
+<body>
+
+<header>
+  <div><h1>Top Coat</h1><p id="where"></p></div>
+  <div><b id="score">0</b><p id="best"></p></div>
+</header>
+<div id="board">
+  <svg id="frame" viewBox="0 0 1000 1000" role="img"></svg>
+  <canvas id="gl" role="img" aria-label="A square of painted patches"></canvas>
+</div>
+<canvas id="shards" aria-hidden="true"></canvas>
+<div id="play">
+  <div id="msg" aria-live="polite"></div>
+  <div id="strip" aria-hidden="true"></div>
+  <div id="chips"></div>
+</div>
+
+<script>
+'use strict';
+const { sin, cos, log, exp, abs, min, max, random, floor, round, PI, hypot, atan2 } = Math;
+const $ = id => document.getElementById(id);
+
+// ───────────── Tuning ─────────────
+const ZOOMS = [1.4, 1.45, 1.35, 1.5, 1.55, 1.6];               // how much wider the next view can be
+const colorsAt = view => view < 4 ? 2 : view < 8 ? 3 : view < 13 ? 4 : 5;
+const leadAt = view => max(view < MOTION_EVERY ? .04 : .055, .24 - .025 * (view - 1));      // winner's lead over second place
+const PATCH = 0.33;                                            // patch size, relative to distance from the middle
+
+const MOTION_EVERY = 5;                                        // a new motion is picked at views 5, 10, 15...
+const MOTIONS = { lava: 'Lava lamp', spiral: 'Whirlpool', rain: 'Waterfall' };
+const strengthAt = view => min(1, .6 + .08 * (view - MOTION_EVERY)); // motion builds up over the first few views
+const LAVA_SPEED = 0.55, SPIRAL_SPEED = 0.34, RAIN_SPEED = 0.5;
+
+const PAINTS = [
+  { name: 'Red',    hex: '#d63a2b' },
+  { name: 'Cobalt', hex: '#2453c9' },
+  { name: 'Yellow', hex: '#f4bd1d' },
+  { name: 'Pine',   hex: '#0f5340' },
+  { name: 'Pink',   hex: '#f3a6bc' },
+  { name: 'White',  hex: '#f6f4ee' },
+  { name: 'Sky',    hex: '#62bfe0' },
+  { name: 'Plum',   hex: '#5a2358' },
+];
+const pickFrom = a => a[floor(random() * a.length)];
+const shuffle = a => { for (let i = a.length - 1; i > 0; i--) { const j = floor(random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches, query = new URLSearchParams(location.search);
+const forceMotion = query.get('motion') in MOTIONS ? query.get('motion') : null; // ?motion=rain, for testing
+
+// ───────────── The painting ─────────────
+// The painting has no edge. It is made of patches that get bigger away from the middle, so
+// every zoom reveals fresh, readable shapes. Patch outlines never change once made; a patch
+// only gets its colour when it first comes into view, which lets each view be balanced
+// to a chosen lead without repainting anything the player has already seen.
+let art;
+
+function newArt() {
+  art = { patches: [{ x: 0, y: 0, r: 0.2, c: -1 }], edge: -1.3, phase: random() * 6.28, logS: 0,
+          motion: null, mix: { lava: 0, spiral: 0, rain: 0 }, anchor: 0, time: 0, grow: new Array(PAINTS.length).fill(0) };
+}
+// Where a patch is right now, and how big. k and grow are size corrections, see holdShares().
+function place(p) {
+  const f = art.mix.lava, t = art.time, even = .85 * streaky(); // falling streaks are all of similar width
+  const size = p.r ** (1 - even) * (.13 * exp(art.logS)) ** even * (p.k || 1) * max(.02, p.fade ?? 1) * (p.c < 0 ? 1 : exp(art.grow[p.c]));
+  if (f < .001) return [p.x, p.y, size];
+  // Lava lamp: blobs mostly rise and sink, and swell a little.
+  const w = p.w || (p.w = Array.from({ length: 6 }, (_, i) => i % 2 ? random() * 6.28 : .6 + random() * .8)); // speeds and offsets
+  return [p.x + f * p.r * .4 * sin(w[0] * .7 * t + w[1]), p.y + f * p.r * .85 * sin(w[2] * t + w[3]), size * (1 + f * .22 * sin(w[4] * t + w[5]))];
+}
+const streaky = () => min(1, art.mix.rain * 1.7); // the waterfall look arrives early, only its speed builds up
+const stretch = () => 1 - .86 * streaky(); // below 1, patches are drawn out into falling streaks
+const twist = () => .8 * art.mix.spiral;      // bends patches into spiral arms
+
+// Move everything on by dt seconds. Motions fade in and out, so one can hand over to the next.
+function moveArt(dt) {
+  const S = round_.S, mix = art.mix, soft = 1 - exp(-dt * 1.2);
+  for (const m in mix) mix[m] += ((m === art.motion ? strengthAt(view) : 0) - mix[m]) * soft;
+  art.time += dt * LAVA_SPEED;
+  art.phase += dt * LAVA_SPEED * mix.lava * .16; // ripples the edges
+
+  const edge = RAIN_BOX * S;
+  for (const p of inRange(S)) {
+    if (mix.spiral > .001) { // everything circles the middle, faster further in
+      const a = dt * SPIRAL_SPEED * mix.spiral * min(5, (hypot(p.x, p.y) / S + .02) ** -.5), c = cos(a), s = sin(a);
+      [p.x, p.y] = [p.x * c - p.y * s, p.x * s + p.y * c];
+    }
+    let show = 1;
+    if (mix.rain > .02 && abs(p.x) < edge && abs(p.y) < edge) {
+      p.y -= dt * RAIN_SPEED * S * mix.rain * (p.v || (p.v = .7 + random() * .7));
+      show = max(0, min(1, (edge - abs(p.y)) / (.5 * S))); // shrink away before leaving, well out of view
+      if (p.y < -edge * .98) recycle(p, S);
+    }
+    p.fade = (p.fade ?? 1) + (show - (p.fade ?? 1)) * (1 - exp(-dt * 6));
+  }
+  holdShares(dt);
+}
+const RAIN_BOX = 1.9, RAIN_DROPS = 130; // falling patches live in a box this many times the size of the view
+
+// Falling water needs many more patches than the still painting. New ones grow in from nothing.
+function addDrops(S, colors) {
+  const edge = RAIN_BOX * S;
+  let n = art.patches.filter(p => abs(p.x) < edge && abs(p.y) < edge && p.r > .02 * S).length;
+  for (; n < RAIN_DROPS; n++) art.patches.push({ x: (random() * 2 - 1) * edge, y: (random() * 2 - 1) * edge,
+    r: S * (.08 + random() * .12), c: floor(random() * colors), fade: 0 });
+}
+
+// A patch that fell out of the bottom starts again at the top, in whichever paint is running short.
+function recycle(p, S) {
+  const have = new Array(round_.share.length).fill(0), edge = RAIN_BOX * S;
+  for (const q of art.patches) if (q !== p && q.c >= 0 && abs(q.x) < edge && abs(q.y) < edge) have[q.c] += min(q.r, .5 * S) ** 2;
+  const need = have.map((a, c) => (a + .01 * S * S) / round_.share[c]);
+  Object.assign(p, { x: (random() * 2 - 1) * edge * .95, y: edge * .97, r: S * (.08 + random() * .12), k: 1, fade: 0, c: need.indexOf(min(...need)) });
+}
+function growArt(S) { // add patches well past the view, so nearby outlines are final
+  while (art.edge < log(S * 8)) {
+    const n = 9, turn = random() * 2 * PI, step = 0.5; // one ring of patches
+    for (let i = 0; i < n; i++) {
+      const a = turn + (i + random() * 0.8) * 2 * PI / n, R = exp(art.edge + random() * step);
+      art.patches.push({ x: R * cos(a), y: R * sin(a), r: PATCH * R * (0.7 + random() * 0.7), c: -1 });
+    }
+    art.edge += step;
+  }
+}
+// Patches that matter at this zoom: not specks, not far away.
+const inRange = S => art.patches.filter(p => { const d = hypot(p.x, p.y) + p.r; return d > 0.004 * S && d < 12 * S; });
+
+// Wavy edges. Must match warp() in the shader.
+function warp(x, y, S) {
+  const l = log(x * x + y * y + 0.02 / (S * S)) / 2, t = atan2(y, x), L = l + log(S) + art.phase;
+  const a = t + twist() * (l + log(S) - art.anchor) + 0.13 * sin(3.1 * L + 2 * t) + 0.05 * sin(7.3 * L - 5 * t), m = exp(l + 0.10 * sin(3 * t + 2.3 * L) + 0.04 * sin(7 * t - 5.1 * L));
+  return [m * cos(a), m * sin(a)];
+}
+
+// Share of the view that belongs to each patch, by sampling a grid.
+function measure(S, G = 200, near = inRange(S)) {
+  const n = near.length, area = new Float64Array(n), Q = stretch();
+  const now = near.map(place), X = now.map(q => q[0] / S), Y = now.map(q => q[1] / S), K = now.map(q => (S / q[2]) ** 2);
+  for (let i = 0; i < G; i++) for (let j = 0; j < G; j++) {
+    const [x, y] = warp((i + .5) / G * 2 - 1, (j + .5) / G * 2 - 1, S);
+    let d = 1e9, w = 0;
+    for (let k = 0; k < n; k++) { const e = ((x - X[k]) ** 2 + Q * (y - Y[k]) ** 2) * K[k]; if (e < d) { d = e; w = k; } }
+    area[w] += 1 / (G * G);
+  }
+  return near.map((p, k) => ({ p, area: area[k] })).filter(o => o.area > 0);
+}
+
+// Share of the view that belongs to each paint, as drawn.
+function paintShares(S, colors, G) {
+  const share = new Array(colors).fill(0);
+  for (const o of measure(S, G, inRange(S).filter(p => p.c >= 0))) share[o.p.c] += o.area;
+  return share;
+}
+
+// Moving blobs would let the lead change hands. So while they wander, each paint is gently
+// grown or shrunk to hold the share it started the view with: the shapes change, the answer doesn't.
+let holdTick = 0, holdError = null;
+function holdShares(dt) {
+  const n = round_.share.length;
+  if (holdTick++ % 3 === 0 || holdError.length !== n) {
+    const share = paintShares(round_.S, n, 110);
+    holdError = share.map((a, c) => (round_.share[c] - a) / max(.06, a));
+  }
+  for (let c = 0; c < n; c++) art.grow[c] = max(-1.5, min(1.5, art.grow[c] + max(-2.5, min(2.5, holdError[c] * 6)) * dt));
+}
+
+const ranked = share => [...share.keys()].sort((a, b) => share[b] - share[a]);
+
+// Choose colours for the patches that would be new at zoom S, aiming for the wanted lead.
+function balance(S, colors, goal, want) {
+  growArt(S * ZOOMS[0]);
+  const seen = measure(S), fresh = seen.filter(o => o.p.c < 0), base = new Array(colors).fill(0);
+  for (const o of seen) if (o.p.c >= 0) base[o.p.c] += o.area;
+  // Patches cut off by the edge will grow in the next view, so keep that one winnable by anyone too.
+  const later = new Map(measure(S * ZOOMS[0]).map(o => [o.p, o.area])), laterBase = new Array(colors).fill(0);
+  let laterFree = 1;
+  for (const o of seen) { const a = later.get(o.p) || 0; laterFree -= a; if (o.p.c >= 0) laterBase[o.p.c] += a; }
+  const grown = fresh.map(o => later.get(o.p) || 0);
+
+  let best = null;
+  const consider = pick => {
+    const share = [...base]; pick.forEach((c, i) => share[c] += fresh[i].area);
+    const o = ranked(share), lead = share[o[0]] - share[o[1]];
+    const next = [...laterBase]; pick.forEach((c, i) => next[c] += grown[i]);
+    const stuck = max(0, max(...next) - min(...next) - laterFree * .7);
+    const cost = abs(lead - goal) + (lead < .05 ? 1 : 0) + (o[0] !== want ? .02 : 0) + stuck * .5 + (min(...share) < .05 ? .03 : 0);
+    if (!best || cost < best.cost) best = { cost, S, fresh, pick, share, order: o, win: o[0], lead };
+  };
+  for (let t = 0; t < (fresh.length ? 2500 : 1) && !(best && best.cost < .004); t++) consider(fresh.map(() => floor(random() * colors)));
+  return best;
+}
+// Move to the next view, at whichever zoom gives the best-balanced question.
+function nextView(view) {
+  // Lock in the size corrections so far, so the new view is measured exactly as it is drawn.
+  for (const p of art.patches) if (p.c >= 0) p.k = max(.4, min(2.5, (p.k || 1) * exp(art.grow[p.c])));
+  art.grow.fill(0);
+  if (view >= MOTION_EVERY) {
+    // Moving paint gets coloured beyond the edges. Whatever is out of sight can be recoloured for the new view.
+    const S = exp(art.logS), seen = new Set(measure(S).map(o => o.p));
+    for (const p of art.patches) if (!seen.has(p)) p.c = -1;
+    if (view % MOTION_EVERY === 0 && !calm) {
+      art.motion = forceMotion || pickFrom(Object.keys(MOTIONS).filter(m => m !== art.motion));
+      if (art.motion === 'spiral') art.anchor = art.logS;
+    }
+  }
+  const colors = colorsAt(view);
+  let want = floor(random() * colors);
+  if (want === art.lastWin) want = floor(random() * colors); // lean towards a change of winner
+  let best = null;
+  for (const z of view === 1 ? [1] : ZOOMS) {
+    const b = balance(exp(art.logS) * z, colors, leadAt(view), want);
+    if (!best || b.cost < best.cost) best = b;
+    if (best.cost < .01) break;
+  }
+  best.pick.forEach((c, i) => best.fresh[i].p.c = c);
+  if (view >= MOTION_EVERY) {
+    // Paint just outside the edge is about to drift in, so it needs a colour too.
+    if (art.motion === 'rain') addDrops(best.S, colors);
+    const reach = art.motion === 'rain' ? RAIN_BOX : art.motion === 'spiral' ? 1.5 : 1.2;
+    for (const o of measure(best.S * reach)) if (o.p.c < 0) o.p.c = floor(random() * colors);
+    // Moving paint can also be steered, so aim for exactly the wanted lead. holdShares() gets there during the zoom.
+    const gain = leadAt(view) - best.lead;
+    best.share = best.share.map((a, c) => max(.04, a + gain * ((c === best.win ? 1 : 0) - 1 / colors)));
+    const total = best.share.reduce((a, b) => a + b); best.share = best.share.map(a => a / total);
+  }
+  art.logS = log(best.S); art.lastWin = best.win;
+  return best;
+}
+
+// ───────────── Renderer ─────────────
+const canvas = $('gl'), gl = canvas.getContext('webgl2', { antialias: false });
+const VS = `#version 300 es
+in vec2 a; out vec2 v; void main() { v = a; gl_Position = vec4(a, 0., 1.); }`;
+const FS = `#version 300 es
+precision highp float; precision highp sampler2D;
+in vec2 v; out vec4 o;
+uniform sampler2D uPatch; uniform int uCount; uniform vec3 uCol[8]; uniform float uS, uPhase, uTwist, uAnchor, uStretch;
+vec2 warp(vec2 p) {
+  float l = log(dot(p, p) + .02 / (uS * uS)) / 2., t = atan(p.y, p.x), L = l + log(uS) + uPhase;
+  float a = t + uTwist * (l + log(uS) - uAnchor) + .13 * sin(3.1 * L + 2. * t) + .05 * sin(7.3 * L - 5. * t);
+  return exp(l + .10 * sin(3. * t + 2.3 * L) + .04 * sin(7. * t - 5.1 * L)) * vec2(cos(a), sin(a));
+}
+void main() {
+  vec2 q = warp(v); float d1 = 1e9, d2 = 1e9; int c1 = 0, c2 = -1;
+  for (int i = 0; i < uCount; i++) {
+    vec4 s = texelFetch(uPatch, ivec2(i, 0), 0); vec2 e = q - s.xy; float d = (e.x * e.x + uStretch * e.y * e.y) * s.z; int c = int(s.w);
+    if (d < d1) { if (c != c1) { d2 = d1; c2 = c1; } d1 = d; c1 = c; }
+    else if (c != c1 && d < d2) { d2 = d; c2 = c; }
+  }
+  float g = sqrt(d2) - sqrt(d1); vec3 col = uCol[c1];
+  if (c2 >= 0) col = mix(uCol[c2], col, clamp(.5 + g / max(fwidth(g), 1e-6), .5, 1.));
+  o = vec4(col, 1.);
+}`;
+const U = {};
+function initGL() {
+  const prog = gl.createProgram();
+  for (const [type, src] of [[gl.VERTEX_SHADER, VS], [gl.FRAGMENT_SHADER, FS]]) {
+    const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+    gl.attachShader(prog, s);
+  }
+  gl.linkProgram(prog); gl.useProgram(prog);
+  for (const n of ['uCount', 'uCol', 'uS', 'uPhase', 'uTwist', 'uAnchor', 'uStretch']) U[n] = gl.getUniformLocation(prog, n);
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+  const a = gl.getAttribLocation(prog, 'a'); gl.enableVertexAttribArray(a); gl.vertexAttribPointer(a, 2, gl.FLOAT, false, 0, 0);
+  gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+}
+const rgb = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255);
+
+function draw(S) {
+  const px = round(canvas.clientWidth * min(2, devicePixelRatio || 1)); if (!px) return;
+  if (canvas.width !== px) canvas.width = canvas.height = px;
+  // Patches with no colour yet are outside the view.
+  const near = inRange(S).filter(p => p.c >= 0);
+  const data = new Float32Array(near.flatMap(p => { const [x, y, r] = place(p); return [x / S, y / S, (S / r) ** 2, p.c]; }));
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, near.length, 1, 0, gl.RGBA, gl.FLOAT, data);
+  gl.viewport(0, 0, px, px);
+  gl.uniform1i(U.uCount, near.length); gl.uniform3fv(U.uCol, paints.flatMap(p => rgb(p.hex)));
+  gl.uniform1f(U.uS, S); gl.uniform1f(U.uPhase, art.phase);
+  gl.uniform1f(U.uTwist, twist()); gl.uniform1f(U.uAnchor, art.anchor); gl.uniform1f(U.uStretch, stretch());
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+}
+
+// ───────────── The frame ─────────────
+// One piece per point of best score, clockwise from the top left. Once the frame is full,
+// further bests replace its pieces one by one with the next material.
+const PER_SIDE = 4, PIECES = 4 * (PER_SIDE + 1);
+const MATERIALS = [ // light, middle, dark
+  { name: 'walnut', tones: ['#9a7050', '#6b4830', '#3f281a'] },
+  { name: 'silver', tones: ['#f4f6f8', '#a3abb4', '#5a626b'] },
+  { name: 'gold',   tones: ['#fbe6a2', '#cf9f38', '#7d5815'] },
+];
+
+// Each piece is drawn as if on the top side, then turned into place. The light stays at
+// the top left, so which edge catches it depends on the side.
+function framePiece(index, material, isNew) {
+  const side = floor(index / (PER_SIDE + 1)), slot = index % (PER_SIDE + 1), T = 50, L = (1000 - 2 * T) / PER_SIDE;
+  const x = slot ? T + (slot - 1) * L : 0, w = slot ? L : T;
+  const poly = (pts, fill) => `<polygon points="${pts}" fill="${fill}"/>`;
+  let art;
+  if (!material) art = `<rect x="${x + 2}" y="2" width="${w - 4}" height="${T - 4}" fill="rgba(0,0,0,.045)" stroke="rgba(0,0,0,.16)" stroke-width="2"/>`;
+  else {
+    const [hi, mid, lo] = material.tones, lit = k => (k + 4) % 4 === 0 || (k + 4) % 4 === 3; // top and left
+    const outer = lit(side) ? hi : lo, inner = lit(side) ? lo : hi;
+    art = `<rect x="${x}" y="0" width="${w}" height="${T}" fill="${mid}"/>`;
+    if (slot) { // straight run: raised lip, leaf carving, inner bead
+      const c = x + w / 2, leaf = (cx, rx, ry) => `<ellipse cx="${cx}" cy="25" rx="${rx}" ry="${ry}" fill="${lo}"/><ellipse cx="${cx}" cy="25" rx="${rx - 3}" ry="${ry - 3.5}" fill="${hi}" opacity=".75"/>`;
+      art += `<rect x="${x}" y="0" width="${w}" height="9" fill="${outer}"/><rect x="${x}" y="42" width="${w}" height="8" fill="${inner}"/>`
+           + leaf(c - 58, 34, 8) + leaf(c + 58, 34, 8) + `<circle cx="${c}" cy="25" r="12" fill="${lo}"/><circle cx="${c}" cy="25" r="8" fill="${hi}"/>`;
+    } else {    // corner: mitred lip and a rosette
+      const before = lit(side - 1) ? hi : lo;
+      art += poly('0,0 50,0 50,9 9,9', outer) + poly('0,0 9,9 9,50 0,50', before);
+      for (let k = 0; k < 8; k++) art += `<ellipse cx="29" cy="18" rx="4.6" ry="9" fill="${k % 2 ? hi : lo}" transform="rotate(${k * 45} 29 29)"/>`;
+      art += `<circle cx="29" cy="29" r="6.5" fill="${lo}"/><circle cx="29" cy="29" r="4" fill="${hi}"/>`;
+    }
+    art += `<rect x="${x + .75}" y=".75" width="${w - 1.5}" height="${T - 1.5}" fill="none" stroke="${lo}" stroke-width="1.5"/>`;
+  }
+  return `<g transform="rotate(${side * 90} 500 500)"><g${isNew ? ' class="new"' : ''}>${art}</g></g>`;
+}
+
+function showFrame(isNew) {
+  const earned = min(best, PIECES * MATERIALS.length), parts = [];
+  for (let i = 0; i < PIECES; i++) {
+    const coats = floor((earned - i + PIECES - 1) / PIECES); // how many times this piece has been earned
+    const fresh = isNew && best === earned && i === (earned - 1) % PIECES;
+    if (fresh && coats > 1) parts.push(framePiece(i, MATERIALS[coats - 2])); // old piece stays until covered
+    parts.push(framePiece(i, MATERIALS[coats - 1], fresh));
+  }
+  const lap = max(0, floor((earned - 1) / PIECES)); // the newest piece is drawn last, so it lands on top
+  parts.sort((a, b) => a.includes('class="new"') - b.includes('class="new"'));
+  $('frame').innerHTML = parts.join('');
+  $('frame').setAttribute('aria-label', `Frame: ${earned - lap * PIECES} of ${PIECES} ${MATERIALS[lap].name} pieces earned`);
+}
+
+// ───────────── Shattering the board ─────────────
+// A copy of the old painting is cut into pieces on a full-page layer, so pieces can fall past
+// the board's edges while the new painting sits underneath.
+const layer = $('shards'), pen = layer.getContext('2d');
+const CRACK_MS = 420, FALL_MS = 1300;
+
+function cutPieces(side) {
+  const hit = { x: side * (.3 + random() * .4), y: side * (.3 + random() * .4) }, SPOKES = 13;
+  const rings = [0, .07, .17, .31, .52, .85, 1.8].map(k => k * side);
+  const spokes = Array.from({ length: SPOKES }, (_, i) => (i + (random() - .5) * .5) * 2 * PI / SPOKES);
+  const pts = rings.map((R, k) => spokes.map(a => {
+    const d = R * (k > 0 && k < 6 ? .82 + random() * .36 : 1), b = a + (k < 6 ? (random() - .5) * .16 : 0);
+    return [hit.x + d * cos(b), hit.y + d * sin(b)];
+  }));
+  const clamp = v => max(0, min(side, v)), pieces = [];
+  for (let k = 0; k < 6; k++) for (let i = 0; i < SPOKES; i++) {
+    const j = (i + 1) % SPOKES, poly = [pts[k][i], pts[k + 1][i], pts[k + 1][j], pts[k][j]];
+    const on = poly.map(([x, y]) => [clamp(x), clamp(y)]);
+    const cx = on.reduce((t, q) => t + q[0], 0) / 4, cy = on.reduce((t, q) => t + q[1], 0) / 4;
+    const dx = cx - hit.x, dy = cy - hit.y, far = hypot(dx, dy) / side, push = side * (.9 - .5 * min(1, far)) / (hypot(dx, dy) || 1);
+    pieces.push({ poly, cx, cy, wait: far * .22 + random() * .06, vx: dx * push, vy: dy * push - side * .25 * random(),
+                  spin: (random() - .5) * 7, tip: 2 + random() * 5 });
+  }
+  return { hit, pts, pieces };
+}
+
+function shatter(old, box) { // resolves when the last piece is gone
+  const dpr = min(2, devicePixelRatio || 1), side = box.width, { hit, pts, pieces } = cutPieces(side);
+  layer.width = round(innerWidth * dpr); layer.height = round(innerHeight * dpr);
+  const base = () => pen.setTransform(dpr, 0, 0, dpr, box.left * dpr, box.top * dpr);
+  const trace = poly => { pen.beginPath(); poly.forEach(([x, y], i) => i ? pen.lineTo(x, y) : pen.moveTo(x, y)); pen.closePath(); };
+  const start = performance.now();
+
+  const step = now => {
+    const ms = max(0, now - start);
+    pen.setTransform(1, 0, 0, 1, 0, 0); pen.clearRect(0, 0, layer.width, layer.height); base();
+    if (ms < CRACK_MS) { // cracks race outwards from the point of impact
+      pen.drawImage(old, 0, 0, side, side);
+      pen.save(); pen.beginPath(); pen.rect(0, 0, side, side); pen.clip();
+      pen.beginPath(); pen.arc(hit.x, hit.y, side * 1.5 * (1 - (1 - min(1, ms / 260)) ** 2), 0, 2 * PI); pen.clip();
+      for (const [color, width] of [['rgba(20,20,22,.55)', 3], ['rgba(255,255,255,.95)', 1.4]]) {
+        pen.strokeStyle = color; pen.lineWidth = width;
+        for (const p of pieces) { trace(p.poly); pen.stroke(); }
+      }
+      pen.restore();
+    } else {
+      const T = (ms - CRACK_MS) / 1000;
+      for (const p of pieces) {
+        const t = max(0, T - p.wait);
+        base(); pen.translate(p.cx + p.vx * t, p.cy + p.vy * t + 1.5 * side * t * t);
+        pen.rotate(p.spin * t); pen.scale(1, cos(p.tip * t)); pen.translate(-p.cx, -p.cy);
+        pen.globalAlpha = max(0, min(1, (FALL_MS / 1000 - T) / .25));
+        pen.save(); trace(p.poly); pen.clip(); pen.drawImage(old, 0, 0, side, side);
+        pen.beginPath(); pen.rect(0, 0, side, side); pen.clip();
+        trace(p.poly); pen.strokeStyle = 'rgba(255,255,255,.8)'; pen.lineWidth = 2; pen.stroke();
+        pen.restore();
+      }
+      pen.globalAlpha = 1;
+    }
+  };
+  step(start);
+  return new Promise(done => requestAnimationFrame(function run(now) {
+    if (now - start > CRACK_MS + FALL_MS) { layer.width = layer.height = 1; done(); }
+    else { step(now); requestAnimationFrame(run); }
+  }));
+}
+
+// ───────────── Game ─────────────
+const BEST_KEY = 'topcoat.zoom.best';
+let best = 0; try { best = +localStorage.getItem(BEST_KEY) || 0; } catch {}
+let view, score, paints, round_, open = false;       // open = taking guesses
+let zoom = 0, zoomFrom = 0, zoomStart = 0; // zoom is log scale; art.logS is where it's heading
+
+const ZOOM_MS = 1000;
+const wait = ms => new Promise(r => setTimeout(r, ms));
+const pct = x => (x * 100).toFixed(1) + '%';
+
+function newPainting(from = 1) {
+  score = 0; paints = shuffle([...PAINTS]); newArt();
+  for (view = 1; view < from; view++) nextView(view);
+  round_ = nextView(view); zoom = zoomFrom = art.logS;
+}
+
+function ask(text) {
+  open = true;
+  $('where').textContent = 'View ' + view + (art.motion ? ', ' + MOTIONS[art.motion].toLowerCase() : ''); $('msg').textContent = text;
+  $('score').textContent = score; $('best').textContent = 'best ' + best;
+  $('strip').replaceChildren();
+  const n = round_.share.length, chips = $('chips'); chips.className = ''; chips.style.setProperty('--n', n);
+  chips.replaceChildren(...paints.slice(0, n).map((p, i) => {
+    const b = document.createElement('button'); b.className = 'chip'; b.type = 'button';
+    b.innerHTML = `<i style="background:${p.hex}"></i><span>${p.name}<em>${i + 1}</em></span>`;
+    b.setAttribute('aria-label', p.name); b.onclick = () => guess(i); return b;
+  }));
+}
+
+async function guess(i) {
+  if (!open || i >= round_.share.length) return;
+  const share = paintShares(round_.S, round_.share.length), order = ranked(share), win = order[0]; // judged as it looks right now
+  open = false; const right = i === win, w = paints[win].name;
+  if (right) score++;
+  const newBest = score > best;
+  if (newBest) { best = score; showFrame(true); try { localStorage.setItem(BEST_KEY, best); } catch {} }
+  const verdict = right ? `Yes, ${w} at ${pct(share[win])}.${newBest ? ' New best!' : ''}`
+    : `It was ${w}, ahead of ${paints[i].name} by ${((share[win] - share[i]) * 100).toFixed(1)} points.`;
+  $('msg').textContent = verdict; $('score').textContent = score; $('best').textContent = 'best ' + best;
+
+  $('chips').classList.add('done');
+  [...$('chips').children].forEach((b, k) => {
+    b.setAttribute('aria-disabled', 'true'); b.classList.toggle('win', k === win); b.classList.toggle('picked', k === i);
+    b.querySelector('em').textContent = pct(share[k]);
+  });
+  $('strip').replaceChildren(...order.map(k => { const s = document.createElement('i'); s.style.background = paints[k].hex; return s; }));
+  $('strip').offsetWidth; // start the bars from zero
+  [...$('strip').children].forEach((s, k) => s.style.width = share[order[k]] * 100 + '%');
+
+  if (right) {
+    const had = share.length;
+    zoomFrom = art.logS; round_ = nextView(++view); zoomStart = performance.now();
+    await wait(calm ? 700 : ZOOM_MS);
+    ask(`${verdict} ${view % MOTION_EVERY === 0 && art.motion ? MOTIONS[art.motion] + '! ' : ''}${round_.share.length > had ? `${paints[had].name} joins in. ` : ''}Which covers the most now?`);
+  } else {
+    draw(exp(zoom)); // redraw so the picture can be copied
+    const old = document.createElement('canvas'); old.width = old.height = canvas.width;
+    old.getContext('2d').drawImage(canvas, 0, 0);
+    if (calm) await wait(1500);
+    newPainting();
+    if (!calm) await shatter(old, canvas.getBoundingClientRect());
+    ask(`New game. (Last time it was ${w}, by ${((share[win] - share[order[1]]) * 100).toFixed(1)} points.) Which covers the most?`);
+  }
+}
+
+let drawn = '', last = 0;
+function frame(now) {
+  const dt = min(.05, (now - last) / 1000); last = now;
+  const t = calm ? 1 : max(0, min(1, (now - zoomStart) / ZOOM_MS)), ease = t * t * (3 - 2 * t);
+  zoom = zoomFrom + (art.logS - zoomFrom) * ease;
+  if (art.motion) moveArt(dt);
+  const key = [zoom, canvas.clientWidth, art.phase, art.motion && art.time].join();
+  if (key !== drawn) { drawn = key; draw(exp(zoom)); }
+  requestAnimationFrame(frame);
+}
+
+addEventListener('keydown', e => { if (!e.metaKey && !e.ctrlKey && !e.altKey && /^[1-9]$/.test(e.key)) guess(e.key - 1); });
+
+if (gl) {
+  initGL(); showFrame();
+  canvas.addEventListener('webglcontextlost', e => e.preventDefault());
+  canvas.addEventListener('webglcontextrestored', () => { initGL(); drawn = ''; });
+  // ?view=9 starts further out, handy for testing.
+  newPainting(max(1, min(60, floor(+query.get('view')) || 1)));
+  ask('Which paint covers the most of this square?');
+  requestAnimationFrame(frame);
+} else {
+  $('msg').textContent = 'Top Coat needs WebGL 2, which this browser has turned off or does not support.';
+}
+</script>
+</body>
+</html>

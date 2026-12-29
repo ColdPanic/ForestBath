@@ -1,6 +1,6 @@
 # ForestBath — Claude Context
 
-This repo is a browser game portal shared between two collaborators. The landing page (`index.html` at the repo root) displays a card grid of games. Each game lives in its own subfolder. The live site is at `https://coldpanic.github.io/ForestBath/`.
+This repo is a browser game portal shared between two collaborators. The landing page (`index.html` at the repo root) displays a card grid of games. Each game lives in its own subfolder. The live site is at `https://coldpanic.com/ForestBath/`.
 
 ---
 

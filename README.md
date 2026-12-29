@@ -1,7 +1,7 @@
 # ForestBath 🌿
 
 A simple portal for sharing browser game experiments and prototypes.
-Live at: **https://coldpanic.github.io/ForestBath/**
+Live at: **https://coldpanic.com/ForestBath/**
 
 ---
 

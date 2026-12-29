@@ -1,0 +1,712 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Top Coat</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;600;800&display=swap" rel="stylesheet" />
+<style>
+  /* Neutral grey on purpose: it's what paint is judged against in a viewing booth. */
+  :root {
+    --booth: #b9babb; --ink: #1d1e20; --soft: #46484b; --card: #fbfbfa; --track: #a3a5a7;
+    color-scheme: light;
+  }
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
+  body {
+    display: grid; grid-template-rows: auto minmax(0, 1fr) auto;
+    height: 100dvh; overflow: hidden;
+    background: var(--booth); color: var(--ink);
+    font: 400 15px/1.35 'Schibsted Grotesk', system-ui, sans-serif;
+  }
+  button { font: inherit; color: inherit; cursor: pointer; }
+  button:focus-visible, canvas:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
+
+  header { display: flex; justify-content: space-between; gap: 16px; padding: 14px 20px 0; }
+  h1 { font-size: 21px; font-weight: 800; letter-spacing: -0.02em; line-height: 1.15; }
+  #where { color: var(--soft); }
+  .stats { display: flex; gap: 20px; text-align: right; font-variant-numeric: tabular-nums; }
+  .stats b { display: block; font-size: 21px; font-weight: 800; line-height: 1.15; }
+  .stats span { color: var(--soft); }
+  #lives { letter-spacing: 3px; }
+
+  #stage { position: relative; min-height: 0; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  #belt { pointer-events: none; }
+  canvas.turns { cursor: grab; touch-action: none; }
+  canvas.turns:active { cursor: grabbing; }
+  #hint {
+    position: absolute; left: 0; right: 0; bottom: 4px; text-align: center;
+    color: var(--soft); pointer-events: none; transition: opacity .3s;
+  }
+
+  footer { width: 100%; max-width: 860px; margin: 0 auto; padding: 8px 20px 18px; }
+  .ask { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 44px; }
+  #msg { font-size: 19px; font-weight: 600; line-height: 1.2; text-wrap: balance; }
+  #next {
+    flex: none; padding: 10px 20px; border: 0; border-radius: 6px;
+    background: var(--ink); color: #fff; font-weight: 600;
+  }
+  #next:hover { background: #000; }
+  #next[hidden] { display: none; }
+
+  /* After a guess, all the paint is peeled off and laid end to end here. */
+  #strip { display: flex; height: 12px; margin: 8px 0 12px; background: var(--track); border-radius: 3px; overflow: hidden; }
+  #strip i { width: 0; transition: width .7s cubic-bezier(.2,.8,.2,1); }
+
+  #chips { display: grid; grid-template-columns: repeat(var(--n), minmax(0, 1fr)); gap: 10px; outline: none; }
+  .chip {
+    display: flex; flex-direction: column; padding: 0; border: 0; border-radius: 4px; overflow: hidden; text-align: left;
+    background: var(--card); box-shadow: 0 1px 3px rgba(0,0,0,.28);
+    transition: transform .15s, opacity .3s;
+  }
+  .chip i { display: block; width: 100%; height: 54px; }
+  .chip span { width: 100%; display: flex; justify-content: space-between; column-gap: 8px; padding: 7px 10px 8px; font-weight: 600; }
+  .chip em { font-style: normal; font-weight: 400; color: #5b5d60; }
+  .chip:not(:disabled):hover { transform: translateY(-4px); }
+  .chip:disabled { cursor: default; color: inherit; }
+  .chip.flash { transform: translateY(-6px); outline: 3px solid var(--ink); outline-offset: 2px; }
+  .done .chip { opacity: .55; }
+  .done .chip.win, .done .chip.picked { opacity: 1; }
+  .done .chip.win { transform: translateY(-6px); }
+  .done .chip.win em { color: var(--ink); font-weight: 800; }
+  .done .chip.picked { outline: 3px solid var(--ink); outline-offset: 2px; }
+
+  @media (max-width: 620px) {
+    header { padding: 12px 14px 0; }
+    footer { padding: 6px 14px 14px; }
+    .stats { gap: 14px; }
+    #chips.many { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .chip i { height: 40px; }
+    .chip span { flex-direction: column; }
+    .ask { min-height: 62px; }
+    #msg { font-size: 17px; }
+  }
+  @media (max-height: 540px) { .chip i { height: 36px; } }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+
+<header>
+  <div><h1>Top Coat</h1><div id="where"></div></div>
+  <div class="stats">
+    <div><b id="lives"></b><span>tries</span></div>
+    <div><b id="score">0</b><span id="best"></span></div>
+  </div>
+</header>
+
+<div id="stage">
+  <canvas id="belt" aria-hidden="true"></canvas>
+  <canvas id="gl" tabindex="0" aria-label="Painted object. Drag or use the arrow keys to turn it."></canvas>
+  <div id="hint"></div>
+</div>
+
+<footer>
+  <div class="ask"><div id="msg" aria-live="polite"></div><button id="next" hidden></button></div>
+  <div id="strip" aria-hidden="true"></div>
+  <div id="chips" tabindex="-1"></div>
+</footer>
+
+<script>
+'use strict';
+
+// ───────────── Paints ─────────────
+const PAINTS = [
+  { name: 'Red',    hex: '#d63a2b' },
+  { name: 'Cobalt', hex: '#2453c9' },
+  { name: 'Yellow', hex: '#f4bd1d' },
+  { name: 'Pine',   hex: '#0f5340' },
+  { name: 'Pink',   hex: '#f3a6bc' },
+  { name: 'White',  hex: '#f6f4ee' },
+  { name: 'Sky',    hex: '#62bfe0' },
+  { name: 'Plum',   hex: '#5a2358' },
+];
+
+// ───────────── Shapes ─────────────
+// A shape is a list of patches. Each patch maps (u,v) in 0..1 to a 3D point.
+// Shapes must not pass through themselves, or hidden paint would be counted.
+const TAU = Math.PI * 2, { sin, cos, sqrt, abs, min, max, random, floor, round } = Math;
+
+const polar = rad => [(u, v) => { const a = u * TAU, r = v * rad(a); return [r * cos(a), r * sin(a), 0]; }];
+
+const spun = (r, y, u) => [r * cos(u * TAU), y, r * sin(u * TAU)];
+
+// Smooth curve through [radius, height] points, spun around the vertical axis.
+function lathe(pts) {
+  const at = i => pts[max(0, min(pts.length - 1, i))];
+  return [(u, v) => {
+    const s = v * (pts.length - 1), i = min(floor(s), pts.length - 2), t = s - i;
+    const [a, b, c, d] = [at(i - 1), at(i), at(i + 1), at(i + 2)];
+    const p = k => 0.5 * (2 * b[k] + (c[k] - a[k]) * t + (2 * a[k] - 5 * b[k] + 4 * c[k] - d[k]) * t * t
+                          + (3 * b[k] - a[k] - 3 * c[k] + d[k]) * t * t * t);
+    return spun(max(0, p(0)), p(1), u);
+  }];
+}
+
+// Straight-edged version: one patch per segment keeps the edges crisp.
+const turned = pts => pts.slice(1).map((b, i) => (u, v) =>
+  spun(pts[i][0] + (b[0] - pts[i][0]) * v, pts[i][1] + (b[1] - pts[i][1]) * v, u));
+
+function box(x, y, z) {
+  const f = [];
+  for (const s of [-1, 1]) f.push(
+    (u, v) => [s * x, (2 * u - 1) * y, (2 * v - 1) * z],
+    (u, v) => [(2 * u - 1) * x, s * y, (2 * v - 1) * z],
+    (u, v) => [(2 * u - 1) * x, (2 * v - 1) * y, s * z]);
+  return f;
+}
+
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const unit = a => { const l = Math.hypot(...a) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
+
+function knot(tube) {
+  const c = t => { const a = t * TAU * 2, r = 2 + cos(a * 1.5); return [r * cos(a) / 2, r * sin(a) / 2, sin(a * 1.5) / 2]; };
+  return [(u, v) => {
+    const p = c(u), q = c(u + 0.001), T = sub(q, p), N = [p[0] + q[0], p[1] + q[1], p[2] + q[2]];
+    const B = unit(cross(T, N)), M = unit(cross(B, T)), x = tube * cos(v * TAU), y = tube * sin(v * TAU);
+    return [0, 1, 2].map(k => p[k] + x * M[k] + y * B[k]);
+  }];
+}
+
+const starRadius = a => { // straight-sided five-pointed star
+  const h = TAU / 10, d = abs(((a - TAU / 4) % (2 * h) + 3 * h) % (2 * h) - h), R = 1, r = 0.48;
+  return R * r * sin(h) / (r * sin(h - d) + R * sin(d));
+};
+
+const SHAPES = {
+  canvas: { flat: true, make: () => [(u, v) => [(2 * u - 1) * 1.0, (2 * v - 1) * 0.72, 0]] },
+  disc:   { flat: true, make: () => polar(() => 0.95) },
+  star:   { flat: true, make: () => polar(starRadius) },
+  crate:  { make: () => box(1, 1, 1) },
+  can:    { make: () => turned([[0, -1], [0.72, -1], [0.72, 1], [0, 1]]) },
+  ball:   { make: () => [(u, v) => spun(sin(v * Math.PI), cos(v * Math.PI), u)] },
+  ring:   { make: () => [(u, v) => spun(1 + 0.42 * cos(v * TAU), 0.42 * sin(v * TAU), u)] },
+  mushroom: { make: () => lathe([[0, -1], [0.3, -1], [0.36, -0.75], [0.25, -0.2], [0.26, 0.1], [0.75, 0.02], [1.02, 0.15], [0.92, 0.6], [0.5, 0.92], [0, 1.02]]) },
+  bowl:   { make: () => lathe([[0, -0.55], [0.4, -0.55], [0.85, -0.2], [1.08, 0.5], [1.02, 0.56], [0.95, 0.48], [0.72, -0.1], [0.35, -0.38], [0, -0.4]]) },
+  vase:   { make: () => lathe([[0, -1.2], [0.42, -1.2], [0.75, -0.6], [0.72, 0], [0.32, 0.55], [0.3, 0.85], [0.52, 1.2], [0.42, 1.2], [0.2, 0.85], [0, 0.75]]) },
+  gourd:  { make: () => [(u, v) => {
+              const a = u * TAU, b = v * Math.PI, r = 1 + 0.2 * cos(6 * a + 2.5 * cos(b)) * sin(b) ** 2;
+              return [r * sin(b) * cos(a), cos(b) * 1.05, r * sin(b) * sin(a)]; }] },
+  knot:   { make: () => knot(0.27) },
+};
+
+// ───────────── Levels ─────────────
+// lead   = how far the winning paint is ahead of second place (share of the surface)
+// blobs  = roughly how many patches of paint; wobble = how ragged their edges are
+const LEVELS = [
+  { shape: 'canvas',   name: 'Flat canvas', colors: 2, lead: .24, blobs: 5,  wobble: .5 },
+  { shape: 'disc',     name: 'Round sign',  colors: 2, lead: .15, blobs: 9,  wobble: .9 },
+  { shape: 'star',     name: 'Star',        colors: 3, lead: .12, blobs: 12, wobble: 0 },
+  { shape: 'crate',    name: 'Crate',       colors: 2, lead: .16, blobs: 10, wobble: .6 },
+  { shape: 'can',      name: 'Paint can',   colors: 3, lead: .14, blobs: 14, wobble: .8 },
+  { shape: 'ball',     name: 'Ball',        colors: 3, lead: .11, blobs: 18, wobble: 1 },
+  { shape: 'ring',     name: 'Ring',        colors: 4, lead: .10, blobs: 20, wobble: .3 },
+  { shape: 'mushroom', name: 'Mushroom',    colors: 4, lead: .09, blobs: 24, wobble: 1 },
+  { shape: 'bowl',     name: 'Bowl',        colors: 4, lead: .08, blobs: 26, wobble: .8 },
+  { shape: 'vase',     name: 'Vase',        colors: 5, lead: .07, blobs: 30, wobble: 0 },
+  { shape: 'gourd',    name: 'Gourd',       colors: 5, lead: .06, blobs: 34, wobble: 1 },
+  { shape: 'knot',     name: 'Knot',        colors: 6, lead: .06, blobs: 40, wobble: .8 },
+];
+const MAX_SEEDS = 48;
+
+const pickFrom = a => a[floor(random() * a.length)];
+
+// After the last level the belt starts: one shift after another, each faster and closer.
+const SHIFT_SIZE = 8, BELT_GAP = 0.42; // gap between objects, as a share of the belt
+const BELT_SHAPES = ['crate', 'can', 'ball', 'ring', 'mushroom', 'vase', 'gourd'];
+const shiftSpec = n => ({
+  seconds: max(7.5, 17 - n),              // time to ride the whole belt
+  colors: min(5, 3 + floor((n - 1) / 2)),
+  lead: max(.09, .215 - .015 * n),
+  blobs: min(20, 9 + n),
+});
+
+// ───────────── Mesh + area samples ─────────────
+const meshCache = {};
+function mesh(key) {
+  if (meshCache[key]) return meshCache[key];
+  const patches = SHAPES[key].make(), G = patches.length > 1 ? 72 : 180;
+  const pos = [], nor = [], idx = [];
+  for (const f of patches) {
+    const base = pos.length / 3, e = 0.002;
+    for (let i = 0; i <= G; i++) for (let j = 0; j <= G; j++) {
+      const u = i / G, v = j / G, vv = max(e * 2, min(1 - e * 2, v)); // step off the poles
+      pos.push(...f(u, v));
+      nor.push(...unit(cross(sub(f(u + e, vv), f(u - e, vv)), sub(f(u, vv + e), f(u, vv - e)))));
+    }
+    for (let i = 0; i < G; i++) for (let j = 0; j < G; j++) {
+      const a = base + i * (G + 1) + j, b = a + G + 1;
+      idx.push(a, b, a + 1, b, b + 1, a + 1);
+    }
+  }
+  // Fit inside a unit sphere.
+  let R = 0;
+  for (let i = 0; i < pos.length; i += 3) R = max(R, Math.hypot(pos[i], pos[i + 1], pos[i + 2]));
+  for (let i = 0; i < pos.length; i++) pos[i] /= R;
+  const half = [0, 0];
+  for (let i = 0; i < pos.length; i++) if (i % 3 < 2) half[i % 3] = max(half[i % 3], abs(pos[i]));
+  // One sample per triangle: its centre and its area.
+  const n = idx.length / 3, mid = new Float32Array(n * 3), area = new Float32Array(n);
+  let total = 0;
+  for (let t = 0; t < n; t++) {
+    const [a, b, c] = [0, 1, 2].map(k => { const o = idx[t * 3 + k] * 3; return [pos[o], pos[o + 1], pos[o + 2]]; });
+    for (let k = 0; k < 3; k++) mid[t * 3 + k] = (a[k] + b[k] + c[k]) / 3;
+    total += area[t] = Math.hypot(...cross(sub(b, a), sub(c, a))) / 2;
+  }
+  return meshCache[key] = { pos: new Float32Array(pos), nor: new Float32Array(nor), idx: new Uint32Array(idx), mid, area, total, n, half };
+}
+
+// ───────────── Painting ─────────────
+// Every point takes the colour of its nearest seed, after a little warping.
+// The shader evaluates the same formula per pixel, so what you see is what is measured.
+function shuffle(a) {
+  for (let i = a.length - 1; i > 0; i--) { const j = floor(random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+  return a;
+}
+
+function targetShares(n, lead) { // index 0 wins
+  const drop = [0, lead];
+  while (drop.length < n) drop.push(lead + random() * 0.45 / n);
+  const top = (1 + drop.reduce((a, b) => a + b)) / n;
+  return drop.map(d => top - d);
+}
+
+function paintOnce(spec, paints) {
+  const m = mesh(spec.shape), n = spec.colors;
+  const target = shuffle(targetShares(n, spec.lead));
+  const gap = sqrt(m.total / (spec.blobs * Math.PI)); // typical blob radius
+  const warp = { amp: 0.3 * gap * spec.wobble, freq: 2.2 / gap, phase: random() * TAU };
+
+  // Drop seeds on the surface, evenly by area. Every colour gets at least two;
+  // the rest are random, so "most blobs" is not a giveaway for "most paint".
+  const cum = new Float64Array(m.n); let run = 0;
+  for (let t = 0; t < m.n; t++) cum[t] = run += m.area[t];
+  const seeds = [], owner = [], count = min(MAX_SEEDS, max(spec.blobs, n * 2));
+  for (let i = 0; i < count; i++) {
+    let best = null, bestD = -1;
+    for (let k = 0; k < 6; k++) { // best of 6 keeps them spread out
+      const r = random() * run; let lo = 0, hi = m.n - 1;
+      while (lo < hi) { const h = (lo + hi) >> 1; cum[h] < r ? lo = h + 1 : hi = h; }
+      const p = [...m.mid.subarray(lo * 3, lo * 3 + 3)];
+      const d = min(9, ...seeds.map(s => Math.hypot(s[0] - p[0], s[1] - p[1], s[2] - p[2])));
+      if (d > bestD) { bestD = d; best = p; }
+    }
+    seeds.push([...best, random() * 0.5 * gap * gap]);
+    owner.push(i < n * 2 ? i % n : floor(random() * n));
+  }
+
+  // Closest seed of each colour, for every sample.
+  const near = new Float32Array(m.n * n).fill(1e9), { amp, freq, phase } = warp;
+  for (let t = 0; t < m.n; t++) {
+    const x = m.mid[t * 3], y = m.mid[t * 3 + 1], z = m.mid[t * 3 + 2];
+    const a = x + amp * sin(freq * y + phase), b = y + amp * sin(freq * z + phase * 2), c = z + amp * sin(freq * x + phase * 3);
+    const wx = a + amp * .4 * sin(freq * 2.3 * b), wy = b + amp * .4 * sin(freq * 2.3 * c), wz = c + amp * .4 * sin(freq * 2.3 * a);
+    for (let i = 0; i < count; i++) {
+      const s = seeds[i], d = (wx - s[0]) ** 2 + (wy - s[1]) ** 2 + (wz - s[2]) ** 2 - s[3], o = t * n + owner[i];
+      if (d < near[o]) near[o] = d;
+    }
+  }
+
+  // Grow or shrink each colour until the shares hit the target.
+  const grow = new Float64Array(n); let share;
+  for (let it = 0; it < 120; it++) {
+    share = new Float64Array(n);
+    for (let t = 0; t < m.n; t++) {
+      let w = 0, d = 1e9;
+      for (let c = 0; c < n; c++) { const v = near[t * n + c] - grow[c]; if (v < d) { d = v; w = c; } }
+      share[w] += m.area[t] / m.total;
+    }
+    if (max(...target.map((g, c) => abs(g - share[c]))) < 0.002) break;
+    for (let c = 0; c < n; c++) grow[c] += (target[c] - share[c]) * gap * gap * 1.5 * (1 - it / 200);
+  }
+  seeds.forEach((s, i) => s[3] += grow[owner[i]]);
+
+  const order = [...share.keys()].sort((a, b) => share[b] - share[a]);
+  return { spec, mesh: m, seeds, owner, warp, share: [...share], order, win: order[0],
+           lead: share[order[0]] - share[order[1]], paints: paints || mixPaints(n) };
+}
+
+const mixPaints = n => shuffle([...PAINTS]).slice(0, n);
+
+function paint(spec, paints) {
+  let p;
+  for (let i = 0; i < 6; i++) { p = paintOnce(spec, paints); if (abs(p.lead - spec.lead) < 0.008) break; }
+  return p;
+}
+
+// ───────────── Renderer ─────────────
+const $ = id => document.getElementById(id);
+const canvas = $('gl'), gl = canvas.getContext('webgl2', { antialias: true, alpha: true });
+
+const VS = `#version 300 es
+in vec3 aPos, aNor; uniform mat3 uRot; uniform vec2 uZoom, uShift; uniform float uSize;
+out vec3 vPos, vNor, vView;
+void main() {
+  vec3 p = uRot * aPos * uSize; vPos = aPos; vNor = uRot * aNor; vView = vec3(0., 0., 4.) - p;
+  float w = 4. - p.z;
+  gl_Position = vec4(p.xy * uZoom + uShift * w, (8. * w - 24.) / 4., w); // near 2, far 6
+}`;
+const FS = `#version 300 es
+precision highp float;
+in vec3 vPos, vNor, vView; out vec4 outColor;
+uniform vec4 uSeed[${MAX_SEEDS}]; uniform int uOwner[${MAX_SEEDS}]; uniform int uCount, uWin;
+uniform vec3 uCol[8], uWarp; uniform float uReveal, uFlat;
+vec3 tone(int c) {
+  vec3 k = uCol[c];
+  return c == uWin ? k : mix(k, mix(vec3(dot(k, vec3(.3, .59, .11))), vec3(.62), .72), uReveal);
+}
+void main() {
+  float A = uWarp.x, F = uWarp.y, H = uWarp.z;
+  vec3 q = vPos + A * sin(F * vPos.yzx + H * vec3(1., 2., 3.));
+  q += A * .4 * sin(F * 2.3 * q.yzx);
+  float d1 = 1e9, d2 = 1e9; int c1 = -1, c2 = -1;
+  for (int i = 0; i < uCount; i++) {
+    vec3 e = q - uSeed[i].xyz; float d = dot(e, e) - uSeed[i].w; int c = uOwner[i];
+    if (d < d1) { if (c != c1) { d2 = d1; c2 = c1; } d1 = d; c1 = c; }
+    else if (c != c1 && d < d2) { d2 = d; c2 = c; }
+  }
+  float g = d2 - d1;
+  vec3 col = tone(c1);
+  if (c2 >= 0) col = mix(tone(c2), col, clamp(.5 + .5 * g / max(fwidth(g), 1e-6), .5, 1.));
+  // Gentle light only: strong shadows would make one paint look like two.
+  vec3 n = normalize(vNor), v = normalize(vView); if (dot(n, v) < 0.) n = -n;
+  float light = .74 + .3 * max(0., dot(n, normalize(vec3(-.45, .75, .6))));
+  float shine = pow(max(0., dot(n, normalize(v + normalize(vec3(-.45, .75, .6))))), 60.) * .16;
+  outColor = vec4(mix(col * light + shine, col, uFlat), 1.);
+}`;
+
+let U = {}, vaos = {};
+function initGL() {
+  const prog = gl.createProgram();
+  for (const [type, src] of [[gl.VERTEX_SHADER, VS], [gl.FRAGMENT_SHADER, FS]]) {
+    const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+    gl.attachShader(prog, s);
+  }
+  ['aPos', 'aNor'].forEach((a, i) => gl.bindAttribLocation(prog, i, a));
+  gl.linkProgram(prog); gl.useProgram(prog);
+  for (const n of ['uRot', 'uZoom', 'uShift', 'uSize', 'uSeed', 'uOwner', 'uCount', 'uWin', 'uCol', 'uWarp', 'uReveal', 'uFlat'])
+    U[n] = gl.getUniformLocation(prog, n);
+  vaos = {};
+  gl.enable(gl.DEPTH_TEST);
+}
+
+const rgb = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255);
+function bindMesh(key) { // each mesh is sent to the GPU once
+  if (vaos[key]) return gl.bindVertexArray(vaos[key]);
+  const m = mesh(key);
+  gl.bindVertexArray(vaos[key] = gl.createVertexArray());
+  [m.pos, m.nor].forEach((data, loc) => {
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 3, gl.FLOAT, false, 0, 0);
+  });
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, m.idx, gl.STATIC_DRAW);
+}
+
+// Match a canvas to its size on the page. Returns CSS width, height and pixel ratio.
+function fit(c) {
+  const dpr = min(2, devicePixelRatio || 1), W = c.clientWidth, H = c.clientHeight, w = round(W * dpr), h = round(H * dpr);
+  if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+  return [W, H, dpr];
+}
+function clearStage() {
+  const size = fit(canvas);
+  gl.viewport(0, 0, canvas.width, canvas.height); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  return size;
+}
+// o = { p: painted object, rot, size, reveal }; zoom and shift are in clip space.
+function drawObject(o, zoom, shift) {
+  const p = o.p;
+  bindMesh(p.spec.shape);
+  gl.uniform4fv(U.uSeed, p.seeds.flat()); gl.uniform1iv(U.uOwner, p.owner); gl.uniform1i(U.uCount, p.seeds.length);
+  gl.uniform3fv(U.uCol, p.paints.flatMap(c => rgb(c.hex)));
+  gl.uniform3f(U.uWarp, p.warp.amp, p.warp.freq, p.warp.phase);
+  gl.uniform1i(U.uWin, p.win); gl.uniform1f(U.uFlat, SHAPES[p.spec.shape].flat ? 1 : 0);
+  gl.uniformMatrix3fv(U.uRot, true, o.rot); gl.uniform2f(U.uZoom, ...zoom); gl.uniform2f(U.uShift, ...shift);
+  gl.uniform1f(U.uSize, o.size); gl.uniform1f(U.uReveal, o.reveal);
+  gl.drawElements(gl.TRIANGLES, p.mesh.idx.length, gl.UNSIGNED_INT, 0);
+}
+
+// ───────────── Turning the object ─────────────
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+let spin = [0, 0], autoSpin = false;
+let obj = null; // the object being judged; drags and arrow keys turn this one
+
+const mul = (a, b) => { // row-major 3x3
+  const o = []; for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) o.push(a[r * 3] * b[c] + a[r * 3 + 1] * b[3 + c] + a[r * 3 + 2] * b[6 + c]);
+  return o;
+};
+function turn(o, dx, dy) { // radians: dx about the screen's vertical axis, dy about its horizontal
+  const [s, c, S, C] = [sin(dx), cos(dx), sin(dy), cos(dy)];
+  o.rot = mul([1, 0, 0, 0, C, -S, 0, S, C], mul([c, 0, s, 0, 1, 0, -s, 0, c], o.rot));
+}
+const isFlat = () => SHAPES[obj.p.spec.shape].flat;
+const newObject = p => ({ p, rot: [1, 0, 0, 0, 1, 0, 0, 0, 1], size: calm ? 1 : 0.8, reveal: 0 });
+
+function touched() { autoSpin = false; $('hint').style.opacity = 0; }
+
+let drag = null;
+canvas.addEventListener('pointerdown', e => {
+  if (!obj || isFlat() || drag) return;
+  drag = { id: e.pointerId, x: e.clientX, y: e.clientY }; canvas.setPointerCapture(e.pointerId); spin = [0, 0]; touched();
+});
+canvas.addEventListener('pointermove', e => {
+  if (!obj || !drag || drag.id !== e.pointerId) return;
+  const k = 3.2 / min(canvas.clientWidth, canvas.clientHeight);
+  spin = [(e.clientX - drag.x) * k, (e.clientY - drag.y) * k]; turn(obj, ...spin);
+  drag.x = e.clientX; drag.y = e.clientY; drag.t = performance.now();
+});
+const endDrag = e => {
+  if (!drag || drag.id !== e.pointerId) return;
+  if (calm || performance.now() - drag.t > 60) spin = [0, 0]; // held still before letting go
+  drag = null;
+};
+canvas.addEventListener('pointerup', endDrag);
+canvas.addEventListener('pointercancel', endDrag);
+
+const held = new Set();
+const ARROWS = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+
+function draw() {
+  const [w, h] = clearStage(); if (!w || !h) return;
+  // Solids are fitted by bounding sphere so they never clip mid-turn; flat shapes by their real outline.
+  const [ex, ey] = obj.p.mesh.half, f = isFlat() ? 3.6 * min(1 / ey, w / h / ex) : 3.45 * min(1, w / h);
+  drawObject(obj, [f * h / w, f], [0, 0]);
+}
+
+let last = 0;
+function frame(now) {
+  const dt = min(0.05, (now - last) / 1000); last = now;
+  if (obj && !isFlat()) {
+    for (const k of held) turn(obj, ARROWS[k][0] * dt * 2.2, ARROWS[k][1] * dt * 2.2);
+    if (autoSpin && !calm) turn(obj, dt * 0.5, 0);
+    if (!drag) { turn(obj, ...spin); const k = Math.exp(-dt * 5); spin = [spin[0] * k, spin[1] * k]; }
+  }
+  if (belt) { moveBelt(dt); drawBelt(); }
+  else { settle(obj, answered, dt); draw(); }
+  requestAnimationFrame(frame);
+}
+function settle(o, shown, dt) { // ease towards full size, and towards the reveal once judged
+  const ease = calm ? 1 : 1 - Math.exp(-dt * 9);
+  o.size += (1 - o.size) * ease; o.reveal += ((shown ? 1 : 0) - o.reveal) * ease;
+}
+
+// ───────────── Game ─────────────
+const TRIES = 3, BEST_KEY = 'topcoat.best';
+let best = 0; try { best = +localStorage.getItem(BEST_KEY) || 0; } catch {}
+let level, score, tries, streak, answered = false, round_, onNext;
+
+function showStats() {
+  $('lives').textContent = '●'.repeat(tries) + '○'.repeat(TRIES - tries);
+  $('lives').setAttribute('aria-label', tries + ' of ' + TRIES);
+  $('score').textContent = score; $('best').textContent = 'best ' + best;
+}
+
+function newGame(from = 1) { level = from; score = 0; tries = TRIES; streak = 0; nextStage(); }
+const nextStage = () => level > LEVELS.length ? newShift() : newRound();
+function saveBest() { if (score > best) { best = score; try { localStorage.setItem(BEST_KEY, best); } catch {} } }
+function offer(label, action) {
+  onNext = action; $('next').textContent = label; $('next').hidden = false; $('next').focus({ preventScroll: true });
+}
+
+function showChips(paints, onPick) {
+  const chips = $('chips'); chips.className = paints.length > 4 ? 'many' : ''; chips.style.setProperty('--n', paints.length);
+  chips.replaceChildren(...paints.map((p, i) => {
+    const b = document.createElement('button'); b.className = 'chip'; b.type = 'button';
+    b.innerHTML = `<i style="background:${p.hex}"></i><span>${p.name}<em>${i + 1}</em></span>`;
+    b.setAttribute('aria-label', p.name); b.onclick = () => onPick(i); return b;
+  }));
+}
+
+function newRound() {
+  belt = null; fit(beltCanvas); beltCtx.clearRect(0, 0, beltCanvas.width, beltCanvas.height);
+  round_ = paint(LEVELS[level - 1]); answered = false; obj = newObject(round_); spin = [0, 0];
+  const flat = isFlat(); autoSpin = !flat;
+  if (!flat) turn(obj, 0.6, 0.45);
+
+  $('where').textContent = `Level ${level} of ${LEVELS.length}: ${round_.spec.name}`;
+  $('msg').textContent = 'Which paint covers the most surface?';
+  $('hint').textContent = flat ? '' : 'Drag to turn it. All sides count.'; $('hint').style.opacity = 1;
+  canvas.classList.toggle('turns', !flat);
+  $('next').hidden = true; $('strip').replaceChildren();
+
+  showChips(round_.paints, guess);
+  showStats();
+}
+
+const pct = x => (x * 100).toFixed(1) + '%';
+
+function guess(i) {
+  if (answered || i >= round_.paints.length) return;
+  answered = true; autoSpin = true; $('hint').style.opacity = 0;
+  const { win, share, order, paints } = round_, right = i === win, w = paints[win].name;
+
+  if (right) {
+    const gain = 100 + 10 * level + 25 * streak++;
+    score += gain; level++;
+    $('msg').textContent = `Yes, ${w} at ${pct(share[win])}. +${gain}`;
+  } else {
+    tries--; streak = 0;
+    $('msg').textContent = `It was ${w}, ahead of ${paints[i].name} by ${((share[win] - share[i]) * 100).toFixed(1)} points.`;
+  }
+  const over = tries === 0;
+  if (over) $('msg').textContent += ` Final score ${score}${score > best ? ', a new best' : ''}.`;
+  saveBest();
+
+  $('chips').classList.add('done');
+  [...$('chips').children].forEach((b, k) => {
+    b.disabled = true; b.classList.toggle('win', k === win); b.classList.toggle('picked', k === i);
+    b.querySelector('em').textContent = pct(share[k]); b.setAttribute('aria-label', `${paints[k].name}, ${pct(share[k])}`);
+  });
+  $('strip').replaceChildren(...order.map(k => { const s = document.createElement('i'); s.style.background = paints[k].hex; return s; }));
+  $('strip').offsetWidth; // start the bars from zero
+  [...$('strip').children].forEach((s, k) => s.style.width = share[order[k]] * 100 + '%');
+
+  showStats();
+  offer(over ? 'Play again' : right ? (level > LEVELS.length ? 'Start the belt' : 'Next object') : 'New paint job',
+        over ? () => newGame() : nextStage);
+}
+
+// ───────────── The belt ─────────────
+// Objects ride left to right. The one nearest the end is always the one being judged.
+const beltCanvas = $('belt'), beltCtx = beltCanvas.getContext('2d');
+let belt = null;
+
+function newShift() {
+  const n = level - LEVELS.length, spec = shiftSpec(n), paints = mixPaints(spec.colors);
+  // One set of paints per shift, so the buttons stay put while you hurry.
+  const shapes = shuffle([...BELT_SHAPES, ...BELT_SHAPES]).slice(0, SHIFT_SIZE);
+  belt = { n, spec, paints, roll: 0, results: [], lock: 0, stopped: false, riding: [],
+           queue: shapes.map(shape => paint({ ...spec, shape, wobble: random() }, paints)) };
+  obj = null; drag = null; spin = [0, 0]; autoSpin = false; answered = false;
+  $('msg').textContent = n === 1 ? 'Pick the biggest paint before each object drops off the end.' + (calm ? ' Drag to turn them.' : '') : 'The belt is faster now.';
+  $('hint').textContent = ''; canvas.classList.add('turns');
+  $('next').hidden = true; $('strip').replaceChildren();
+  showChips(paints, judge); showShift(); showStats();
+}
+
+function showShift() {
+  $('where').textContent = `Belt shift ${belt.n}: ${min(SHIFT_SIZE, belt.results.length + 1)} of ${SHIFT_SIZE}`;
+}
+
+function judge(i) {
+  // The short lock stops a double tap from answering for the next object too.
+  if (!belt || belt.stopped || !obj || i >= belt.paints.length || obj.x < 0.08 || performance.now() < belt.lock) return;
+  settleObject(i === obj.p.win ? 'right' : 'wrong', i);
+}
+
+function settleObject(state, picked) { // state: right, wrong or missed
+  const o = obj, { win, share } = o.p, w = belt.paints[win].name;
+  o.state = state; obj = null; drag = null; spin = [0, 0]; belt.lock = performance.now() + 300;
+  belt.results.push(state);
+  if (state === 'right') {
+    const gain = 50 + round(100 * (1 - o.x)) + 10 * min(10, streak++); // earlier is worth more
+    score += gain; saveBest();
+    $('msg').textContent = `Yes, ${w} at ${pct(share[win])}. +${gain}`;
+  } else {
+    tries--; streak = 0;
+    $('msg').textContent = state === 'wrong'
+      ? `It was ${w}, ahead of ${belt.paints[picked].name} by ${((share[win] - share[picked]) * 100).toFixed(1)} points.`
+      : `Too late. It was ${w} at ${pct(share[win])}.`;
+  }
+  const chip = $('chips').children[win]; chip.classList.add('flash'); setTimeout(() => chip.classList.remove('flash'), 700);
+  const mark = document.createElement('i'); // the strip fills up as the shift goes on
+  mark.style.cssText = `width:${100 / SHIFT_SIZE}%;background:${state === 'right' ? belt.paints[win].hex : 'var(--ink)'}`;
+  $('strip').append(mark);
+
+  if (tries === 0) {
+    belt.stopped = true;
+    $('msg').textContent += ` Final score ${score}.`;
+    endShift('Play again', () => newGame());
+  } else if (belt.results.length === SHIFT_SIZE) {
+    const hits = belt.results.filter(r => r === 'right').length, bonus = tries < TRIES;
+    if (bonus) tries++;
+    level++;
+    $('msg').textContent = `${$('msg').textContent.replace(/(\d)$/, '$1.')} Shift over: ${hits} of ${SHIFT_SIZE} right${bonus ? ', and one try back' : ''}.`;
+    endShift('Next shift', nextStage);
+  } else showShift();
+  showStats();
+}
+function endShift(label, action) {
+  [...$('chips').children].forEach(b => b.disabled = true);
+  offer(label, action);
+}
+
+function moveBelt(dt) {
+  const step = belt.stopped ? 0 : dt / belt.spec.seconds;
+  belt.roll += step;
+  for (const o of belt.riding) {
+    if (o.state === 'right') o.lift += dt * 2.5;                       // picked up off the belt
+    else if (o.x < 1) o.x += step;
+    if (o.x >= 1 && o.state !== 'right') { o.fall += dt; o.x = 1 + o.fall * 0.1; }
+    // Tumbling about one tilted axis shows every side once per turn.
+    if (!calm && !belt.stopped && !(o === obj && (drag || held.size))) turn(o, dt * 1.35, dt * 0.6);
+    settle(o, o.state !== 'live', dt);
+  }
+  belt.riding = belt.riding.filter(o => o.lift < 1 && o.fall < 1);
+  if (obj && obj.x >= 1) settleObject('missed');
+  if (!belt.stopped && belt.queue.length && belt.roll >= (belt.dueAt || 0)) {
+    const o = newObject(belt.queue.shift());
+    Object.assign(o, { x: 0, lift: 0, fall: 0, state: 'live' }); turn(o, random() * TAU, random() * TAU);
+    belt.riding.push(o); belt.dueAt = belt.roll + BELT_GAP;
+  }
+  if (!obj && !belt.stopped) obj = belt.riding.find(o => o.state === 'live') || null;
+}
+
+function drawBelt() {
+  const [W, H] = clearStage(), [, , dpr] = fit(beltCanvas), c = beltCtx; if (!W || !H) return;
+  const R = min(H * 0.33, W * 0.18), end = W - 1.4 * R, thick = max(20, min(34, H * 0.1));
+  const top = min(H - thick - 10, H / 2 + R * 1.35), mid = top - R * 1.12, travel = end + R;
+  c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, W, H);
+
+  // Belt: a dark loop with cleats that move at the same speed as the objects.
+  c.fillStyle = '#2b2d30'; c.beginPath(); c.roundRect(-40, top, end + 40 + thick / 2, thick, thick / 2); c.fill();
+  c.save(); c.clip(); c.fillStyle = '#4a4d51';
+  const gap = 26, off = (belt.roll * travel) % gap;
+  for (let x = off - gap; x < end + thick; x += gap) c.fillRect(x, top, 3, 5);
+  c.restore();
+  const a = belt.roll * travel / (thick / 2);
+  c.fillStyle = '#8d9093'; c.beginPath(); c.arc(end, top + thick / 2, thick * 0.32, 0, TAU); c.fill();
+  c.strokeStyle = '#2b2d30'; c.lineWidth = 2; c.beginPath();
+  c.moveTo(end, top + thick / 2); c.lineTo(end + cos(a) * thick * 0.32, top + thick / 2 + sin(a) * thick * 0.32); c.stroke();
+
+  for (const o of belt.riding) {
+    const x = -R + o.x * travel, y = mid - o.lift * o.lift * R * 1.5 + o.fall * o.fall * H * 1.4;
+    if (o.lift === 0 && o.fall === 0) { // stand
+      c.fillStyle = '#6b6e72'; c.fillRect(x - 2.5, mid, 5, top - mid); c.fillRect(x - R * 0.28, top - 4, R * 0.56, 4);
+    }
+    if (o === obj) { // pointer above the one being judged
+      const t = max(2, mid - R * 1.0 - 14);
+      c.fillStyle = '#1d1e20'; c.beginPath(); c.moveTo(x - 9, t); c.lineTo(x + 9, t); c.lineTo(x, t + 11); c.fill();
+    }
+    const r = R * 0.94 * (1 - o.lift), z = 3.87 * r * 2;
+    if (r > 1) drawObject(o, [z / W, z / H], [x / W * 2 - 1, 1 - y / H * 2]);
+  }
+}
+
+$('next').onclick = () => { onNext(); $('chips').focus({ preventScroll: true }); };
+addEventListener('keydown', e => {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (ARROWS[e.key]) { held.add(e.key); touched(); e.preventDefault(); }
+  else if (/^[1-9]$/.test(e.key)) belt ? judge(e.key - 1) : guess(e.key - 1);
+});
+addEventListener('keyup', e => held.delete(e.key));
+addEventListener('blur', () => held.clear());
+
+if (gl) {
+  initGL();
+  canvas.addEventListener('webglcontextlost', e => e.preventDefault());
+  canvas.addEventListener('webglcontextrestored', initGL);
+  // ?level=7 jumps straight to a level, handy for testing.
+  newGame(max(1, floor(+new URLSearchParams(location.search).get('level')) || 1));
+  requestAnimationFrame(frame);
+} else {
+  $('msg').textContent = 'Top Coat needs WebGL 2, which this browser has turned off or does not support.';
+}
+</script>
+</body>
+</html>
